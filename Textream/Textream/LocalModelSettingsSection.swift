@@ -4,10 +4,10 @@
 //
 //  Settings controls for the local speech engine. The section
 //  itself stays compact — status, installed-model picker, and a button that
-//  opens the model manager sheet where downloading happens.
+//  opens the model manager sheet where model files are imported.
 //
-//  Hugging Face is the only download source. When a download fails, the failure
-//  is shown and the model stays uninstalled: nothing else is substituted.
+//  This build has no network access. Model files are fetched with a browser and
+//  brought in with Import Model File.
 //
 
 import SwiftUI
@@ -42,7 +42,7 @@ struct LocalModelSettingsSection: View {
             }
 
             if store.models.isEmpty {
-                Text("No models installed. Open Manage Models to download one from Hugging Face.")
+                Text("No models installed. Open Manage Models to import a model file.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             } else {
@@ -123,9 +123,6 @@ struct ModelManagerSheet: View {
     @State private var isImporting = false
     @State private var errorMessage: String?
     @State private var showInstalledOnly = false
-    @State private var showAddRepository = false
-    @State private var repoInput = ""
-    @State private var isResolvingRepo = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -143,15 +140,6 @@ struct ModelManagerSheet: View {
         }
         .frame(width: 660, height: 560)
         .background(Color(nsColor: .windowBackgroundColor))
-        .alert("Add Model Repository", isPresented: $showAddRepository) {
-            TextField("owner/name", text: $repoInput)
-            Button("Cancel", role: .cancel) { repoInput = "" }
-            Button("Add") { addRepository() }
-                .disabled(repoInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .keyboardShortcut(.defaultAction)
-        } message: {
-            Text("Enter the name of a public Hugging Face repository that contains compatible model files.")
-        }
     }
 
     // MARK: - Chrome
@@ -161,7 +149,7 @@ struct ModelManagerSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Speech Models")
                     .font(.title2.weight(.semibold))
-                Text("Download speech models that run entirely on this Mac.")
+                Text("Import speech models that run entirely on this Mac.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -187,7 +175,7 @@ struct ModelManagerSheet: View {
                 Label(showInstalledOnly ? "No Installed Models" : "No Models Available", systemImage: "waveform")
             } description: {
                 Text(showInstalledOnly
-                    ? "Download a model from the All tab or import one from your Mac."
+                    ? "Import a model file from your Mac."
                     : "The model catalog could not be loaded.")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -199,7 +187,6 @@ struct ModelManagerSheet: View {
                         quant: quant(for: model),
                         selectedFilename: settings.localModelFilename,
                         onQuantChange: { quantSelection[model.id] = $0 },
-                        onDownload: { download(model) },
                         onCancel: { downloads.cancel(selectedFile(for: model).filename) },
                         onDelete: { deleteInstalled(selectedFile(for: model).filename) },
                         onSelect: { settings.localModelFilename = selectedFile(for: model).filename },
@@ -218,45 +205,14 @@ struct ModelManagerSheet: View {
         }
     }
 
-    private func addRepository() {
-        let input = repoInput
-        guard !input.trimmingCharacters(in: .whitespaces).isEmpty, !isResolvingRepo else { return }
-        Task {
-            isResolvingRepo = true
-            defer { isResolvingRepo = false }
-            do {
-                _ = try await repositories.add(repoID: input)
-                repoInput = ""
-                errorMessage = nil
-            } catch {
-                errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
-        }
-    }
-
-
     private var footer: some View {
         HStack(spacing: 12) {
-            Menu {
-                Button {
-                    showAddRepository = true
-                } label: {
-                    Label("Hugging Face Repository…", systemImage: "link.badge.plus")
-                }
-                Button {
-                    importModel()
-                } label: {
-                    Label("Model File…", systemImage: "doc.badge.plus")
-                }
+            Button {
+                importModel()
             } label: {
-                Label("Add Model", systemImage: "plus")
-                    .labelStyle(.iconOnly)
+                Label("Import Model File…", systemImage: "doc.badge.plus")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .disabled(isImporting || isResolvingRepo)
-            .help("Add Model")
+            .disabled(isImporting)
 
             Button {
                 store.revealInFinder()
@@ -269,10 +225,10 @@ struct ModelManagerSheet: View {
 
             Spacer()
 
-            if isImporting || isResolvingRepo {
+            if isImporting {
                 ProgressView()
                     .controlSize(.small)
-                Text(isImporting ? "Importing…" : "Adding repository…")
+                Text("Importing…")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -355,13 +311,6 @@ struct ModelManagerSheet: View {
 
     // MARK: - Actions
 
-    private func download(_ model: CatalogModel) {
-        let file = selectedFile(for: model)
-        downloads.clearError(file.filename)
-        errorMessage = nil
-        downloads.download(model, file: file)
-    }
-
     private func deleteInstalled(_ filename: String) {
         downloads.discardPartial(filename)
         guard let installed = store.model(named: filename) else { return }
@@ -415,7 +364,6 @@ private struct CatalogModelRow: View {
     let quant: String
     let selectedFilename: String
     let onQuantChange: (String) -> Void
-    let onDownload: () -> Void
     let onCancel: () -> Void
     let onDelete: () -> Void
     let onSelect: () -> Void
@@ -590,8 +538,10 @@ private struct CatalogModelRow: View {
                     .controlSize(.small)
             }
         } else {
-            Button(state == nil ? "Download" : "Retry") { onDownload() }
+            // Opens the browser; the app itself cannot reach the network.
+            Link("Get File", destination: model.downloadURL(for: file))
                 .controlSize(.small)
+                .help("Open the download page in your browser, then use Import Model File.")
         }
     }
 

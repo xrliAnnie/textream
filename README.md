@@ -20,6 +20,21 @@
   <img src="docs/video.gif" width="600" alt="Textream demo">
 </p>
 
+> [!NOTE]
+> **This fork builds Textream ZH**, a personal macOS variant of [f/textream](https://github.com/f/textream) (MIT) that follows Chinese scripts.
+>
+> - **Chinese reading** — Word Tracking matches by sound as well as by character, holds still through pauses and improvised sentences, and rejoins the script afterwards. Scripts in other languages use the original matching.
+> - **Stays on the Mac** — sandboxed, with no network permission. The update check, model downloads, Remote and Director are unavailable. Apple Speech only runs on-device.
+> - **Separate app** — its own name, bundle identifier and `textream-zh://` scheme, so it can sit next to the App Store version.
+>
+> **Build:** `Textream/build-local.sh` (Xcode required). Do not use `Textream/build.sh`; its local build is not sandboxed.
+>
+> **Model:** in Settings → Guidance → Manage Models, use *Get File* to download with your browser, check the file, then choose *Import Model File…*. Tested with Nemotron 3.5 ASR Streaming 0.6B Q8_0, SHA-256 `b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c`. If you pass the model on to someone else, include its LICENSE and NOTICE.
+>
+> **Test:** `Tests/run-chinese-reading.sh`, `Tests/run.sh`, and `Tests/run-replay.sh <model> <script> <audio>` for recorded speech.
+>
+> The rest of this page describes the original app.
+
 ---
 
 ## What is Textream?
@@ -293,7 +308,7 @@ Textream/
 │   ├── BrowserServer.swift            # Remote connection HTTP + WebSocket server
 │   ├── DirectorServer.swift           # Director mode HTTP + WebSocket server
 │   ├── PresentationNotesExtractor.swift # PPTX presenter notes extraction
-│   ├── UpdateChecker.swift            # GitHub release update checker
+│   ├── ChineseReadingTracker.swift    # Reading position for Chinese scripts
 │   └── Assets.xcassets/               # macOS app icon and colors
 ├── TextreamiOS-Info.plist             # iOS permissions and orientations
 ├── TextreamiOS/                       # iOS app, capture, speech, models, and views

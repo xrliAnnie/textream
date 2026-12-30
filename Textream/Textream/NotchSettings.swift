@@ -330,7 +330,7 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
     var description: String {
         switch self {
         case .apple:
-            return "Uses macOS speech recognition. Audio may be processed by Apple."
+            return "Uses macOS speech recognition on this Mac. Audio never leaves the device."
         case .local:
             return "Runs a custom speech model on this Mac. Audio never leaves the device."
         }
@@ -560,7 +560,7 @@ class NotchSettings {
         self.externalScreenID = UInt32(savedScreenID)
         self.mirrorAxis = MirrorAxis(rawValue: UserDefaults.standard.string(forKey: "mirrorAxis") ?? "") ?? .horizontal
         self.listeningMode = ListeningMode(rawValue: UserDefaults.standard.string(forKey: "listeningMode") ?? "") ?? .wordTracking
-        self.speechEngine = SpeechEngine(rawValue: UserDefaults.standard.string(forKey: "speechEngine") ?? "") ?? .apple
+        self.speechEngine = SpeechEngine(rawValue: UserDefaults.standard.string(forKey: "speechEngine") ?? "") ?? .local
         self.localModelFilename = UserDefaults.standard.string(forKey: "localModelFilename") ?? ""
         let savedSpeed = UserDefaults.standard.double(forKey: "scrollSpeed")
         self.scrollSpeed = savedSpeed > 0 ? savedSpeed : 3
