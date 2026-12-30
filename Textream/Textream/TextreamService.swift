@@ -146,7 +146,8 @@ class TextreamService: NSObject, ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let recognizer = self?.overlayController.speechRecognizer,
                       !recognizer.isListening,
-                      !recognizer.isStarting else { return }
+                      !recognizer.isStarting,
+                      !recognizer.isStoppedByReader else { return }
                 recognizer.resume()
             }
         }

@@ -9,4 +9,4 @@ xcrun swiftc \
   "$ROOT/Textream/Textream/PrompterKeyboardShortcuts.swift" \
   "$ROOT/Tests/main.swift" \
   -o "$TEST_DIR/navigation-tests"
-"$TEST_DIR/navigation-tests"
+"$ROOT/Tests/run-isolated.sh" "$TEST_DIR/navigation-tests"

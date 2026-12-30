@@ -152,7 +152,7 @@ class NotchOverlayController: NSObject {
 
         let settings = NotchSettings.shared
         if settings.listeningMode != .classic {
-            speechRecognizer.start(with: text)
+            speechRecognizer.turnPage(to: text)
         }
     }
 
@@ -467,10 +467,8 @@ class NotchOverlayController: NSObject {
         case .togglePlayback:
             if NotchSettings.shared.listeningMode == .classic {
                 speechRecognizer.playback.isPaused.toggle()
-            } else if speechRecognizer.isListening || speechRecognizer.isStarting {
-                speechRecognizer.stop()
             } else {
-                speechRecognizer.resume()
+                speechRecognizer.toggleListening()
             }
         case .nextPage:
             guard overlayContent.hasNextPage else { return }
@@ -1107,11 +1105,7 @@ struct NotchOverlayView: View {
                     .buttonStyle(.plain)
                 } else {
                     Button {
-                        if speechRecognizer.isListening || speechRecognizer.isStarting {
-                            speechRecognizer.stop()
-                        } else {
-                            speechRecognizer.resume()
-                        }
+                        speechRecognizer.toggleListening()
                     } label: {
                         Group {
                             if speechRecognizer.isStarting {
@@ -1629,11 +1623,7 @@ struct FloatingOverlayView: View {
                         .buttonStyle(.plain)
                     } else {
                         Button {
-                            if speechRecognizer.isListening || speechRecognizer.isStarting {
-                                speechRecognizer.stop()
-                            } else {
-                                speechRecognizer.resume()
-                            }
+                            speechRecognizer.toggleListening()
                         } label: {
                             Group {
                                 if speechRecognizer.isStarting {

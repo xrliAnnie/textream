@@ -65,6 +65,10 @@ struct Reader {
     }
 }
 
+func canFollow(_ text: String) -> Bool {
+    ChineseReadingTracker.canFollow(text, annotationRanges: SpeechTextAlignment.annotationRanges(in: text))
+}
+
 let script = """
 春天到了，公园里的花都开了。
 早上有人在湖边跑步，也有人坐在长椅上看书。
@@ -227,12 +231,14 @@ do {
 }
 
 // Only Chinese scripts use this tracker; other languages keep the existing one.
-expect(ChineseReadingTracker.canFollow(display(script)), "Chinese script")
-expect(ChineseReadingTracker.canFollow(display("我每天用 Swift 和 Python 写 code。")), "mixed script")
-expect(!ChineseReadingTracker.canFollow(display("Spring is here and the park is full of flowers.")), "English script")
-expect(!ChineseReadingTracker.canFollow(display("We visited 北京 last spring and stayed for two weeks near the old town.")), "English with a name")
-expect(!ChineseReadingTracker.canFollow(display("春が来て、公園の花が咲きました。")), "Japanese script")
-expect(!ChineseReadingTracker.canFollow(""), "empty script")
+expect(canFollow(display(script)), "Chinese script")
+expect(canFollow(display("我每天用 Swift 和 Python 写 code。")), "mixed script")
+expect(!canFollow(display("Spring is here and the park is full of flowers.")), "English script")
+expect(!canFollow(display("We visited 北京 last spring and stayed for two weeks near the old town.")), "English with a name")
+expect(!canFollow(display("春が来て、公園の花が咲きました。")), "Japanese script")
+expect(!canFollow(""), "empty script")
+expect(!canFollow(display("Hello world [请微笑然后停一下]")), "English with a Chinese cue")
+expect(canFollow(display("大家好 [smile and wait for the applause]")), "Chinese with an English cue")
 
 // A long script stays fast enough for live results.
 do {

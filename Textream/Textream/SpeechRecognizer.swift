@@ -113,6 +113,9 @@ class SpeechRecognizer {
     var lastSpokenText: String = ""
     var shouldDismiss: Bool = false
     var shouldAdvancePage: Bool = false
+    /// Set when the reader turned listening off, as opposed to the app pausing
+    /// it at the end of a page. Only the reader can turn it back on.
+    private(set) var isStoppedByReader = false
 
     /// True when recent audio levels indicate the user is actively speaking
     var isSpeaking: Bool {
@@ -142,7 +145,9 @@ class SpeechRecognizer {
     private var requestLock = NSLock()
     private var preemptiveRestartTimer: Timer?
 
-    // Local (custom model) engine state
+    // Local (custom model) engine state. The audio thread reads it for every
+    // buffer, so changing sessions and feeding one take turns on this lock.
+    private let localEngineLock = NSLock()
     private var localEngineInfo: LocalSpeechEngineInfo?
     private var currentLocalEngineIsActive = false
     private var localEngineSessionID: Int?
@@ -173,7 +178,7 @@ class SpeechRecognizer {
         sourceText = collapsed
         normalizedSource = Self.normalize(collapsed)
         annotationRanges = SpeechTextAlignment.annotationRanges(in: collapsed)
-        chineseTracker = ChineseReadingTracker.canFollow(collapsed)
+        chineseTracker = ChineseReadingTracker.canFollow(collapsed, annotationRanges: annotationRanges)
             ? ChineseReadingTracker(text: collapsed, annotationRanges: annotationRanges)
             : nil
         recognizedCharCount = min(preservingCharCount, collapsed.count)
@@ -204,11 +209,39 @@ class SpeechRecognizer {
             restartRecognition(resetRetryCount: false)
             return
         }
+        if currentLocalEngineIsActive {
+            // Words spoken before the jump can still be on their way, and models
+            // without streaming transcribe them again on every pass. A new session
+            // only hears what follows the jump; the microphone keeps running.
+            restartLocalEngineSession()
+            return
+        }
         spokenAnchorPrefix = lastSpokenText
         lastJumpAt = Date()
     }
 
+    /// The reader's listening button and its keyboard shortcut.
+    func toggleListening() {
+        if isListening || isStarting {
+            isStoppedByReader = true
+            stop()
+        } else {
+            resume()
+        }
+    }
+
+    /// Follows the script onto another page. Keeps listening off if the reader
+    /// turned it off; they can start again from the new page.
+    func turnPage(to text: String) {
+        if isStoppedByReader {
+            updateText(text, preservingCharCount: 0)
+        } else {
+            start(with: text)
+        }
+    }
+
     func start(with text: String) {
+        isStoppedByReader = false
         // Clean up any previous session immediately so pending restarts
         // and stale taps are removed before the async auth callback fires.
         cleanupRecognition()
@@ -218,7 +251,7 @@ class SpeechRecognizer {
         sourceText = collapsed
         normalizedSource = Self.normalize(collapsed)
         annotationRanges = SpeechTextAlignment.annotationRanges(in: collapsed)
-        chineseTracker = ChineseReadingTracker.canFollow(collapsed)
+        chineseTracker = ChineseReadingTracker.canFollow(collapsed, annotationRanges: annotationRanges)
             ? ChineseReadingTracker(text: collapsed, annotationRanges: annotationRanges)
             : nil
         recognizedCharCount = advancePastAnnotations(from: 0)
@@ -377,6 +410,7 @@ class SpeechRecognizer {
 
     func resume() {
         guard !sourceText.isEmpty else { return }
+        isStoppedByReader = false
         cleanupRecognition()
         retryCount = 0
         recognizedCharCount = advancePastAnnotations(from: recognizedCharCount)
@@ -431,6 +465,8 @@ class SpeechRecognizer {
 
     /// Ends the active local engine session without unloading the model.
     private func stopLocalEngineSession() {
+        localEngineLock.lock()
+        defer { localEngineLock.unlock() }
         guard currentLocalEngineIsActive else { return }
         currentLocalEngineIsActive = false
         if let localEngineSessionID {
@@ -768,10 +804,11 @@ class SpeechRecognizer {
     }
 
     private func appendBufferToRequest(_ buffer: AVAudioPCMBuffer) {
-        if currentLocalEngineIsActive {
-            feedLocalEngine(buffer)
-            return
-        }
+        localEngineLock.lock()
+        let usesLocalEngine = currentLocalEngineIsActive
+        if usesLocalEngine { feedLocalEngine(buffer) }
+        localEngineLock.unlock()
+        guard !usesLocalEngine else { return }
         requestLock.lock()
         recognitionRequest?.append(buffer)
         requestLock.unlock()
@@ -788,10 +825,18 @@ class SpeechRecognizer {
         return "zh-CN"
     }
 
+    /// Replaces the engine session while the microphone keeps running. Results
+    /// still on their way from the old session are dropped.
+    private func restartLocalEngineSession() {
+        spokenAnchorPrefix = ""
+        lastSpokenText = ""
+        startLocalEngineSession()
+    }
+
+    /// Starts listening with the local engine, in place of any earlier session.
     private func startLocalEngineSession() {
         guard let info = localEngineInfo else { return }
         let engine = LocalSpeechEngine.shared
-        currentLocalEngineIsActive = true
 
         let generation = sessionGeneration
         let language = Self.localLanguageHint(
@@ -800,6 +845,11 @@ class SpeechRecognizer {
         )
         let prompt = localInitialPrompt()
 
+        // Audio waits here meanwhile, so none is sent to the cancelled session.
+        localEngineLock.lock()
+        defer { localEngineLock.unlock() }
+        if let localEngineSessionID { engine.cancel(sessionID: localEngineSessionID) }
+        currentLocalEngineIsActive = true
         localEngineSessionID = engine.start(
             language: language,
             initialPrompt: prompt,
@@ -1075,28 +1125,6 @@ class SpeechRecognizer {
         preemptiveRestartTimer = nil
     }
 
-    // MARK: - Recorded audio replay (tests only)
-
-    #if TEXTREAM_REPLAY
-    /// Starts a Word Tracking session on the loaded local model without opening
-    /// the microphone. Everything after the audio tap is the production path.
-    /// Compiled only by Tests/run-replay.sh, never into the app.
-    func beginReplay(text: String, info: LocalSpeechEngineInfo) {
-        cleanupRecognition()
-        let collapsed = splitTextIntoWords(text).joined(separator: " ")
-        updateText(collapsed, preservingCharCount: 0)
-        sessionGeneration &+= 1
-        shouldListen = true
-        isListening = true
-        localEngineInfo = info
-        startLocalEngineSession()
-    }
-
-    func replay(_ buffer: AVAudioPCMBuffer) {
-        appendBufferToRequest(buffer)
-    }
-    #endif
-
     // MARK: - Fuzzy character-level matching
 
     private func matchCharacters(spoken fullSpoken: String) {
@@ -1108,11 +1136,13 @@ class SpeechRecognizer {
         // common prefix that survived the recognizer's revisions, but never
         // less than the anchor length minus a small slack — a revision very
         // early in the transcript would otherwise leak the whole pre-jump
-        // transcript back into matching.
+        // transcript back into matching. In Chinese every character is a word,
+        // so the same slack would let a whole sentence through.
+        let slack = chineseTracker == nil ? 24 : 6
         var spoken = fullSpoken
         if !spokenAnchorPrefix.isEmpty {
             let common = zip(spokenAnchorPrefix, fullSpoken).prefix(while: { $0 == $1 }).count
-            let trimLen = min(fullSpoken.count, max(common, spokenAnchorPrefix.count - 24))
+            let trimLen = min(fullSpoken.count, max(common, spokenAnchorPrefix.count - slack))
             spoken = String(fullSpoken.dropFirst(trimLen))
         }
         guard !spoken.isEmpty else { return }

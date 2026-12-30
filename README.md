@@ -281,13 +281,13 @@ Run the standalone navigation regression suite on a Mac with Xcode installed:
 
 It covers sentence and screen navigation in both directions, page boundaries, keyboard bindings, pause preservation, and stale layout measurements after a jump.
 
-To also check that stopping an unused speech recognizer does not initialize or wait for a microphone device:
+To also check how the speech recognizer starts, restarts and stops:
 
 ```bash
 ./Tests/run-audio-cleanup.sh
 ```
 
-This smoke test compiles the production macOS types with a test entry point and runs cleanup twice under a ten-second timeout, without launching the app interface or requesting microphone access.
+This compiles the production macOS types against a recorded microphone, without launching the app interface. It checks that stopping an unused recognizer never touches the microphone, and that nothing starts listening again after the reader stopped it. Every macOS test program is inspected by `Tests/check-no-microphone.sh` before it runs, is refused if it could record sound, and runs in a sandbox without microphone or network access.
 
 ### Project structure
 

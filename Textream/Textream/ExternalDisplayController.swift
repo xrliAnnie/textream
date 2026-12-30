@@ -316,11 +316,7 @@ struct ExternalDisplayView: View {
 
                     if listeningMode != .classic {
                         Button {
-                            if speechRecognizer.isListening {
-                                speechRecognizer.stop()
-                            } else {
-                                speechRecognizer.resume()
-                            }
+                            speechRecognizer.toggleListening()
                         } label: {
                             Image(systemName: speechRecognizer.isListening ? "mic.fill" : "mic.slash.fill")
                                 .font(.system(size: 16, weight: .bold))

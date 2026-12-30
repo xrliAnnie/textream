@@ -8,4 +8,4 @@ xcrun swiftc -O -swift-version 5 \
   "$ROOT/Textream/Textream/ChineseReadingTracker.swift" \
   "$ROOT/Tests/ChineseReading/main.swift" \
   -o "$TEST_DIR/chinese-reading-tests"
-"$TEST_DIR/chinese-reading-tests"
+"$ROOT/Tests/run-isolated.sh" "$TEST_DIR/chinese-reading-tests"

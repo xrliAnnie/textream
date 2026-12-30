@@ -6,20 +6,39 @@ import SwiftUI
 // real-time speed and prints one JSON line for every change of position.
 // With a snapshot folder it also renders the prompter's scrolling text once a
 // second at the default notch size, in a window that is never shown.
-// usage: replay <model.gguf> <script.txt> <audio.wav> <speech locale> [snapshots]
+// TEXTREAM_REPLAY_EVENTS acts as the reader during the recording, for example
+// "12.5 tap 71, 12.7 stop, 20 start": seconds, then one of
+//   tap [offset]  tap the word at that character offset, or the current word
+//   stop, start   press the listening button
+//   page          turn to a page with the same script
+//   device        switch the microphone, which makes the app restart listening
+//
+// The app's own start and restart code runs unchanged; RecordedMicrophone.swift
+// replaces the system's microphone types. Start this through run-replay.sh,
+// which refuses to run a program that could record.
+// usage: replay <model name> <script.txt> <audio.wav> <speech locale> [snapshots]
+//        replay --check
 
-guard (5...6).contains(CommandLine.arguments.count) else {
-    print("usage: replay <model> <script> <audio> <locale> [snapshots]")
+let arguments = CommandLine.arguments
+if arguments.count == 2, arguments[1] == "--check" { runMicrophoneChecks() }
+guard (5...6).contains(arguments.count) else {
+    print("usage: replay <model name> <script> <audio> <locale> [snapshots], or replay --check")
     exit(2)
 }
-let arguments = CommandLine.arguments
 let script = try String(contentsOfFile: arguments[2], encoding: .utf8)
 let file = try AVAudioFile(forReading: URL(fileURLWithPath: arguments[3]))
+guard file.processingFormat.channelCount == 1 else {
+    print("the recording must be mono")
+    exit(2)
+}
+AVAudioEngine.recordingFormat = file.processingFormat
 
 // Volatile overrides: the replay must not write the reader's saved settings.
 UserDefaults.standard.setVolatileDomain([
     "speechLocale": arguments[4],
     "speechEngine": "local",
+    "localModelFilename": arguments[1],
+    "selectedMicUID": "",
     "listeningMode": "wordTracking",
 ], forName: UserDefaults.argumentDomain)
 
@@ -27,6 +46,17 @@ let recognizer = SpeechRecognizer()
 let words = splitTextIntoWords(script)
 let total = words.joined(separator: " ").count
 let frames = AVAudioFrameCount(file.processingFormat.sampleRate / 10)
+let events: [(tenths: Int, name: String, offset: Int?)] =
+    (ProcessInfo.processInfo.environment["TEXTREAM_REPLAY_EVENTS"] ?? "").split(separator: ",").map { event in
+        let parts = event.split(separator: " ")
+        guard parts.count >= 2, let seconds = Double(parts[0]),
+              ["tap", "stop", "start", "page", "device"].contains(parts[1]) else {
+            print("unknown event: \(event)")
+            exit(2)
+        }
+        return (Int((seconds * 10).rounded()), String(parts[1]), parts.count > 2 ? Int(parts[2]) : nil)
+    }
+var hasStarted = false
 var fedSeconds = 0.0
 var lastCount = -1
 var lastText = ""
@@ -86,43 +116,55 @@ func snapshot(at second: Int) {
     }
 }
 
-LocalSpeechEngine.shared.loadModel(at: arguments[1]) { result in
-    guard case .success(let info) = result else {
-        print("model failed to load: \(result)")
+func playNextTenth() {
+    if let error = recognizer.error {
+        print("recognizer failed: \(error)")
         finish(1)
     }
-    emit(["model": info.variant, "arch": info.arch, "streaming": info.supportsStreaming, "total": total])
-    recognizer.beginReplay(text: script, info: info)
+    // Loading the model takes a moment; nobody reads before listening begins.
+    guard hasStarted || recognizer.isListening else { return }
+    if !hasStarted {
+        hasStarted = true
+        emit(["model": arguments[1], "total": total])
+    }
 
-    Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
-        if file.framePosition < file.length {
-            do { try file.read(into: buffer, frameCount: frames) } catch {
-                print("audio read failed: \(error)")
-                finish(1)
-            }
-        } else {
-            silentTail -= 1
-            buffer.frameLength = frames
-            for channel in 0..<Int(buffer.format.channelCount) {
-                buffer.floatChannelData![channel].update(repeating: 0, count: Int(frames))
-            }
-        }
-        recognizer.replay(buffer)
-        fedSeconds += 0.1
-        let tenths = Int((fedSeconds * 10).rounded())
-        if tenths % 10 == 0 { snapshot(at: tenths / 10) }
-
-        if recognizer.recognizedCharCount != lastCount || recognizer.lastSpokenText != lastText {
-            lastCount = recognizer.recognizedCharCount
-            lastText = recognizer.lastSpokenText
-            emit(["t": (fedSeconds * 10).rounded() / 10, "count": lastCount, "heard": lastText])
-        }
-        if let error = recognizer.error {
-            print("recognizer failed: \(error)")
+    let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
+    if file.framePosition < file.length {
+        do { try file.read(into: buffer, frameCount: frames) } catch {
+            print("audio read failed: \(error)")
             finish(1)
         }
-        if silentTail <= 0 { finish(0) }
+    } else {
+        silentTail -= 1
+        buffer.frameLength = frames
+        buffer.floatChannelData![0].update(repeating: 0, count: Int(frames))
     }
+    AVAudioEngine.deliver(buffer)
+    fedSeconds += 0.1
+    let now = Int((fedSeconds * 10).rounded())
+    if now % 10 == 0 { snapshot(at: now / 10) }
+    for event in events where event.tenths == now {
+        switch event.name {
+        case "tap": recognizer.jumpTo(charOffset: event.offset ?? recognizer.recognizedCharCount)
+        case "stop" where recognizer.isListening || recognizer.isStarting,
+             "start" where !recognizer.isListening && !recognizer.isStarting: recognizer.toggleListening()
+        case "page": recognizer.turnPage(to: script)
+        case "device": AVAudioEngine.reportDeviceChange()
+        default: break
+        }
+    }
+
+    if recognizer.recognizedCharCount != lastCount || recognizer.lastSpokenText != lastText {
+        lastCount = recognizer.recognizedCharCount
+        lastText = recognizer.lastSpokenText
+        emit([
+            "t": (fedSeconds * 10).rounded() / 10, "count": lastCount, "heard": lastText,
+            "engineStarts": AVAudioEngine.startCount, "listening": recognizer.isListening,
+        ])
+    }
+    if silentTail <= 0 { finish(0) }
 }
+
+recognizer.start(with: script)
+Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in playNextTenth() }
 RunLoop.main.run()

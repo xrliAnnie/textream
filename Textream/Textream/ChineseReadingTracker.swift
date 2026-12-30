@@ -52,14 +52,19 @@ struct ChineseReadingTracker {
     }
 
     /// True for scripts written mainly in Chinese. Everything else, including
-    /// Japanese, keeps the word-based matching.
-    static func canFollow(_ text: String) -> Bool {
+    /// Japanese, keeps the word-based matching. Bracketed cues are not spoken,
+    /// so their language does not count.
+    static func canFollow(_ text: String, annotationRanges: [Range<Int>]) -> Bool {
         var han = 0
         var kana = 0
         var otherWords = 0
         var insideWord = false
-        for character in text {
-            if isHan(character) {
+        var ranges = annotationRanges[...]
+        for (offset, character) in text.enumerated() {
+            while let range = ranges.first, range.upperBound <= offset { ranges.removeFirst() }
+            if ranges.first?.contains(offset) == true {
+                insideWord = false
+            } else if isHan(character) {
                 han += 1
                 insideWord = false
             } else if isKana(character) {
