@@ -14,6 +14,11 @@ import CoreAudio
 private let waveformUpdatesPerSecond = 20.0
 private let speechCaptureBuffersPerSecond = 40.0
 
+/// Audio never leaves this Mac, so Apple Speech is only used when macOS has the
+/// language installed locally.
+let onDeviceRecognitionUnavailableMessage =
+    "macOS has no on-device speech recognition for this language. Choose Local Model in Settings → Guidance."
+
 func speechCaptureFormat(for hardwareFormat: AVAudioFormat) -> AVAudioFormat? {
     guard hardwareFormat.channelCount > 1 else { return hardwareFormat }
 
@@ -108,6 +113,9 @@ class SpeechRecognizer {
     var lastSpokenText: String = ""
     var shouldDismiss: Bool = false
     var shouldAdvancePage: Bool = false
+    /// Set when the reader turned listening off, as opposed to the app pausing
+    /// it at the end of a page. Only the reader can turn it back on.
+    private(set) var isStoppedByReader = false
 
     /// True when recent audio levels indicate the user is actively speaking
     var isSpeaking: Bool {
@@ -122,6 +130,8 @@ class SpeechRecognizer {
     private var sourceText: String = ""
     private var normalizedSource: String = ""
     private var annotationRanges: [Range<Int>] = []
+    /// Set for Chinese scripts only; other languages use the matching below.
+    private var chineseTracker: ChineseReadingTracker?
     private var voiceActivityDetector = VoiceActivityDetector()
     private var matchStartOffset: Int = 0  // char offset to start matching from
     private var retryCount: Int = 0
@@ -135,7 +145,9 @@ class SpeechRecognizer {
     private var requestLock = NSLock()
     private var preemptiveRestartTimer: Timer?
 
-    // Local (custom model) engine state
+    // Local (custom model) engine state. The audio thread reads it for every
+    // buffer, so changing sessions and feeding one take turns on this lock.
+    private let localEngineLock = NSLock()
     private var localEngineInfo: LocalSpeechEngineInfo?
     private var currentLocalEngineIsActive = false
     private var localEngineSessionID: Int?
@@ -166,6 +178,9 @@ class SpeechRecognizer {
         sourceText = collapsed
         normalizedSource = Self.normalize(collapsed)
         annotationRanges = SpeechTextAlignment.annotationRanges(in: collapsed)
+        chineseTracker = ChineseReadingTracker.canFollow(collapsed, annotationRanges: annotationRanges)
+            ? ChineseReadingTracker(text: collapsed, annotationRanges: annotationRanges)
+            : nil
         recognizedCharCount = min(preservingCharCount, collapsed.count)
         recognizedCharCount = advancePastAnnotations(from: recognizedCharCount)
         matchStartOffset = recognizedCharCount
@@ -194,11 +209,39 @@ class SpeechRecognizer {
             restartRecognition(resetRetryCount: false)
             return
         }
+        if currentLocalEngineIsActive {
+            // Words spoken before the jump can still be on their way, and models
+            // without streaming transcribe them again on every pass. A new session
+            // only hears what follows the jump; the microphone keeps running.
+            restartLocalEngineSession()
+            return
+        }
         spokenAnchorPrefix = lastSpokenText
         lastJumpAt = Date()
     }
 
+    /// The reader's listening button and its keyboard shortcut.
+    func toggleListening() {
+        if isListening || isStarting {
+            isStoppedByReader = true
+            stop()
+        } else {
+            resume()
+        }
+    }
+
+    /// Follows the script onto another page. Keeps listening off if the reader
+    /// turned it off; they can start again from the new page.
+    func turnPage(to text: String) {
+        if isStoppedByReader {
+            updateText(text, preservingCharCount: 0)
+        } else {
+            start(with: text)
+        }
+    }
+
     func start(with text: String) {
+        isStoppedByReader = false
         // Clean up any previous session immediately so pending restarts
         // and stale taps are removed before the async auth callback fires.
         cleanupRecognition()
@@ -208,6 +251,9 @@ class SpeechRecognizer {
         sourceText = collapsed
         normalizedSource = Self.normalize(collapsed)
         annotationRanges = SpeechTextAlignment.annotationRanges(in: collapsed)
+        chineseTracker = ChineseReadingTracker.canFollow(collapsed, annotationRanges: annotationRanges)
+            ? ChineseReadingTracker(text: collapsed, annotationRanges: annotationRanges)
+            : nil
         recognizedCharCount = advancePastAnnotations(from: 0)
         matchStartOffset = recognizedCharCount
         retryCount = 0
@@ -268,12 +314,12 @@ class SpeechRecognizer {
         guard shouldListen, sessionGeneration == generation else { return }
         let filename = NotchSettings.shared.localModelFilename
         guard !filename.isEmpty else {
-            failListening("No local model selected. Open Settings → Guidance → Manage Models to download one.")
+            failListening("No local model selected. Open Settings → Guidance → Manage Models to import one.")
             return
         }
         let modelURL = LocalSpeechModelStore.modelsDirectory.appendingPathComponent(filename)
         guard FileManager.default.fileExists(atPath: modelURL.path) else {
-            failListening("The local model \"\(filename)\" is missing from the models folder. Download it again in Settings → Guidance → Manage Models.")
+            failListening("The local model \"\(filename)\" is missing from the models folder. Import it again in Settings → Guidance → Manage Models.")
             return
         }
 
@@ -355,6 +401,7 @@ class SpeechRecognizer {
         isStarting = false
         sourceText = ""
         annotationRanges = []
+        chineseTracker = nil
         retryCount = maxRetries
         recentMatchPositions = []
         cleanupRecognition()
@@ -363,6 +410,7 @@ class SpeechRecognizer {
 
     func resume() {
         guard !sourceText.isEmpty else { return }
+        isStoppedByReader = false
         cleanupRecognition()
         retryCount = 0
         recognizedCharCount = advancePastAnnotations(from: recognizedCharCount)
@@ -417,6 +465,8 @@ class SpeechRecognizer {
 
     /// Ends the active local engine session without unloading the model.
     private func stopLocalEngineSession() {
+        localEngineLock.lock()
+        defer { localEngineLock.unlock() }
         guard currentLocalEngineIsActive else { return }
         currentLocalEngineIsActive = false
         if let localEngineSessionID {
@@ -523,11 +573,15 @@ class SpeechRecognizer {
             speechRecognizer = nil
             recognitionRequest = nil
         } else if requiresSpeechRecognition {
-            speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: NotchSettings.shared.speechLocale))
+            speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: sessionLocaleIdentifier))
             guard let speechRecognizer else {
                 // nil means the locale isn't supported for speech recognition —
                 // that's permanent, so fail immediately instead of retrying.
                 failListening("Speech recognition isn't supported for the selected language.")
+                return
+            }
+            guard speechRecognizer.supportsOnDeviceRecognition else {
+                failListening(onDeviceRecognitionUnavailableMessage)
                 return
             }
             guard speechRecognizer.isAvailable else {
@@ -550,6 +604,7 @@ class SpeechRecognizer {
                 return
             }
             recognitionRequest.shouldReportPartialResults = true
+            recognitionRequest.requiresOnDeviceRecognition = true
             recognitionRequest.taskHint = .dictation
 
             // Add contextual strings from the source text to improve STT accuracy
@@ -749,10 +804,11 @@ class SpeechRecognizer {
     }
 
     private func appendBufferToRequest(_ buffer: AVAudioPCMBuffer) {
-        if currentLocalEngineIsActive {
-            feedLocalEngine(buffer)
-            return
-        }
+        localEngineLock.lock()
+        let usesLocalEngine = currentLocalEngineIsActive
+        if usesLocalEngine { feedLocalEngine(buffer) }
+        localEngineLock.unlock()
+        guard !usesLocalEngine else { return }
         requestLock.lock()
         recognitionRequest?.append(buffer)
         requestLock.unlock()
@@ -760,18 +816,40 @@ class SpeechRecognizer {
 
     // MARK: - Local engine
 
+    /// The language to listen for. A Chinese script is read in Chinese even
+    /// when the saved speech language is something else.
+    private var sessionLocaleIdentifier: String {
+        let saved = NotchSettings.shared.speechLocale
+        guard chineseTracker != nil,
+              !["zh", "yue"].contains(Self.baseLanguageCode(saved)) else { return saved }
+        return "zh-CN"
+    }
+
+    /// Replaces the engine session while the microphone keeps running. Results
+    /// still on their way from the old session are dropped.
+    private func restartLocalEngineSession() {
+        spokenAnchorPrefix = ""
+        lastSpokenText = ""
+        startLocalEngineSession()
+    }
+
+    /// Starts listening with the local engine, in place of any earlier session.
     private func startLocalEngineSession() {
         guard let info = localEngineInfo else { return }
         let engine = LocalSpeechEngine.shared
-        currentLocalEngineIsActive = true
 
         let generation = sessionGeneration
         let language = Self.localLanguageHint(
             for: info,
-            preferredLocale: NotchSettings.shared.speechLocale
+            preferredLocale: sessionLocaleIdentifier
         )
         let prompt = localInitialPrompt()
 
+        // Audio waits here meanwhile, so none is sent to the cancelled session.
+        localEngineLock.lock()
+        defer { localEngineLock.unlock() }
+        if let localEngineSessionID { engine.cancel(sessionID: localEngineSessionID) }
+        currentLocalEngineIsActive = true
         localEngineSessionID = engine.start(
             language: language,
             initialPrompt: prompt,
@@ -941,6 +1019,7 @@ class SpeechRecognizer {
         // between endAudio() and the new assignment.
         let newRequest = SFSpeechAudioBufferRecognitionRequest()
         newRequest.shouldReportPartialResults = true
+        newRequest.requiresOnDeviceRecognition = true
         newRequest.taskHint = .dictation
 
         // Add contextual strings for the remaining text
@@ -1057,14 +1136,21 @@ class SpeechRecognizer {
         // common prefix that survived the recognizer's revisions, but never
         // less than the anchor length minus a small slack — a revision very
         // early in the transcript would otherwise leak the whole pre-jump
-        // transcript back into matching.
+        // transcript back into matching. In Chinese every character is a word,
+        // so the same slack would let a whole sentence through.
+        let slack = chineseTracker == nil ? 24 : 6
         var spoken = fullSpoken
         if !spokenAnchorPrefix.isEmpty {
             let common = zip(spokenAnchorPrefix, fullSpoken).prefix(while: { $0 == $1 }).count
-            let trimLen = min(fullSpoken.count, max(common, spokenAnchorPrefix.count - 24))
+            let trimLen = min(fullSpoken.count, max(common, spokenAnchorPrefix.count - slack))
             spoken = String(fullSpoken.dropFirst(trimLen))
         }
         guard !spoken.isEmpty else { return }
+
+        if let chineseTracker {
+            recognizedCharCount = chineseTracker.position(spoken: spoken, from: recognizedCharCount)
+            return
+        }
 
         // Strategy 1: character-level fuzzy match from the start offset
         let charResult = charLevelMatch(spoken: spoken)

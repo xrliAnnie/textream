@@ -158,7 +158,7 @@ class DictationManager {
 
         let filename = NotchSettings.shared.localModelFilename
         guard !filename.isEmpty else {
-            fail("No local model selected. Open Settings → Guidance → Manage Models to download one.")
+            fail("No local model selected. Open Settings → Guidance → Manage Models to import one.")
             return
         }
 
@@ -296,6 +296,10 @@ class DictationManager {
                 fail("Speech recognition isn't supported for the selected language.")
                 return
             }
+            guard speechRecognizer.supportsOnDeviceRecognition else {
+                fail(onDeviceRecognitionUnavailableMessage)
+                return
+            }
             guard speechRecognizer.isAvailable else {
                 if retryCount < maxRetries {
                     retryCount += 1
@@ -312,6 +316,7 @@ class DictationManager {
                 return
             }
             recognitionRequest.shouldReportPartialResults = true
+            recognitionRequest.requiresOnDeviceRecognition = true
             recognitionRequest.taskHint = .dictation
         }
 

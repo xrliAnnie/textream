@@ -352,6 +352,10 @@ struct NotchPreviewContent: View {
 enum SettingsTab: String, CaseIterable, Identifiable {
     case appearance, guidance, reading, teleprompter, external, browser, director
 
+    /// Remote and Director serve pages over the network, which this build is
+    /// not allowed to do.
+    static let available = allCases.filter { $0 != .browser && $0 != .director }
+
     var id: String { rawValue }
 
     var label: String {
@@ -408,7 +412,7 @@ struct SettingsView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, 6)
 
-                ForEach(SettingsTab.allCases) { tab in
+                ForEach(SettingsTab.available) { tab in
                     Button {
                         selectedTab = tab
                     } label: {
